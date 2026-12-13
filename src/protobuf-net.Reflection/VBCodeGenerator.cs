@@ -348,17 +348,27 @@ namespace ProtoBuf.Reflection
             tw.WriteLine(")> _");
             WriteOptions(ctx, message.Options);
             ctx.WriteLine($"Partial {GetAccess(GetAccess(message))} Class {Escape(name)}");
-            ctx.Indent().WriteLine("Implements Global.ProtoBuf.IExtensible").WriteLine();
+            // a message with extension ranges must stay extensible - the generated extension
+            // accessors (Extensible.GetValue etc) require IExtensible to compile
+            var extensible = ctx.PreserveUnknownFields || message.ExtensionRanges.Count != 0;
+            ctx.Indent();
+            if (extensible)
+            {
+                ctx.WriteLine("Implements Global.ProtoBuf.IExtensible").WriteLine();
+            }
 
             if (message.Options?.MessageSetWireFormat == true)
             {
                 ctx.WriteLine("REM #error message_set_wire_format is not currently implemented").WriteLine();
             }
 
-            ctx.WriteLine($"Private {FieldPrefix}extensionData As Global.ProtoBuf.IExtension").WriteLine()
-                .WriteLine($"Private Function GetExtensionObject(ByVal createIfMissing As Boolean) As Global.ProtoBuf.IExtension Implements Global.ProtoBuf.IExtensible.GetExtensionObject")
-                .Indent().WriteLine($"Return Global.ProtoBuf.Extensible.GetExtensionObject({FieldPrefix}extensionData, createIfMissing)")
-                .Outdent().WriteLine("End Function").WriteLine();
+            if (extensible)
+            {
+                ctx.WriteLine($"Private {FieldPrefix}extensionData As Global.ProtoBuf.IExtension").WriteLine()
+                    .WriteLine($"Private Function GetExtensionObject(ByVal createIfMissing As Boolean) As Global.ProtoBuf.IExtension Implements Global.ProtoBuf.IExtensible.GetExtensionObject")
+                    .Indent().WriteLine($"Return Global.ProtoBuf.Extensible.GetExtensionObject({FieldPrefix}extensionData, createIfMissing)")
+                    .Outdent().WriteLine("End Function").WriteLine();
+            }
         }
 
         private static void WriteOptions<T>(GeneratorContext ctx, T obj) where T : class, ISchemaOptions
@@ -428,8 +438,10 @@ namespace ProtoBuf.Reflection
                         {
                             found = enumType.Values.Find(x => x.Name == defaultValue);
                         }
-                        else if (ctx.Syntax == FileDescriptorProto.SyntaxProto2)
+                        else if (enumType.ResolvedFeatures.EnumType == FeatureSet.EnumType.Closed)
                         {
+                            // a closed enum (proto2, or editions with enum_type=CLOSED)
+                            // defaults to its first value;
                             // find the first one; if that is a zero, we don't need it after all
                             found = enumType.Values.FirstOrDefault();
                             if (found != null && found.Number == 0)
@@ -437,7 +449,7 @@ namespace ProtoBuf.Reflection
                                 if (!isOptional) found = null; // we don't need it after all
                             }
                         }
-                        // for proto3 the default is 0, so no need to do anything - GetValueOrDefault() will do it all
+                        // for open enums the default is 0, so no need to do anything - GetValueOrDefault() will do it all
 
                         if (found != null)
                         {
@@ -497,11 +509,11 @@ namespace ProtoBuf.Reflection
             {
                 tw.Write($", DataFormat := Global.ProtoBuf.DataFormat.{dataFormat}");
             }
-            if (field.IsPackedField(ctx.Syntax))
+            if (field.IsPackedField())
             {
                 tw.Write($", IsPacked := True");
             }
-            if (field.label == FieldDescriptorProto.Label.LabelRequired)
+            if (field.ResolvedFeatures.FieldPresence == FeatureSet.FieldPresence.LegacyRequired)
             {
                 tw.Write($", IsRequired := True");
             }
@@ -860,8 +872,10 @@ namespace ProtoBuf.Reflection
                             return "Global.System.Guid?";
                     }
                     var msgType = ctx.TryFind<DescriptorProto>(field.TypeName);
-                    if (field.type == FieldDescriptorProto.Type.TypeGroup)
+                    if (field.type is FieldDescriptorProto.Type.TypeGroup or FieldDescriptorProto.Type.TypeMessage
+                        && field.ResolvedFeatures.MessageEncoding == FeatureSet.MessageEncoding.Delimited)
                     {
+                        // proto2 groups and editions message_encoding=DELIMITED are the same wire shape
                         dataFormat = nameof(DataFormat.Group);
                     }
                     isMap = msgType?.Options?.MapEntry ?? false;
